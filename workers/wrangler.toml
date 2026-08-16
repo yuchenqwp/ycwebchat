@@ -1,0 +1,18 @@
+name = "ycwebchat"
+main = "worker.js"
+compatibility_date = "2024-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ycwebchat"
+database_id = "请替换为你的 D1 数据库 ID"
+
+[[r2_buckets]]
+binding = "IMG"
+bucket_name = "ycwebchat-images"
+
+[vars]
+SESSION_SECRET = "请替换为随机长字符串"
+ADMIN_PASS = "Xjs20120707"
+SITE_NAME = "简易聊天室"
+R2_PUBLIC_URL = "https://img.example.com"

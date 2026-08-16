@@ -1,258 +1,9 @@
-<?php
-/**
- * 后台管理（单入口）
- * 访问 https://你的域名/admin.php（或 /admin），密码 Xjs20120707
- * POST action 提供 JSON 接口；否则渲染页面。
- */
-require_once __DIR__ . '/config.php';
-
-/* ===================== 后台 API ===================== */
-if (isset($_POST['action'])) {
-    header('Content-Type: application/json; charset=utf-8');
-    $action = $_POST['action'];
-
-    // 登录（每分钟每 IP 最多 5 次）
-    if ($action === 'login') {
-        $ip = get_client_ip();
-        if (!check_admin_rate($ip)) {
-            echo json_encode(['ok' => false, 'msg' => '密码错误次数过多，请 1 分钟后再试']);
-            exit;
-        }
-        if (($_POST['pass'] ?? '') === ADMIN_PASS) {
-            reset_admin_rate($ip);
-            $_SESSION['admin'] = true;
-            echo json_encode(['ok' => true]);
-        } else {
-            echo json_encode(['ok' => false, 'msg' => '密码错误']);
-        }
-        exit;
-    }
-
-    // 以下均要求管理员登录
-    if (empty($_SESSION['admin'])) {
-        echo json_encode(['ok' => false, 'msg' => '未登录或登录已失效']);
-        exit;
-    }
-
-    $pdo = db_connect();
-
-    if ($action === 'logout') {
-        unset($_SESSION['admin']);
-        echo json_encode(['ok' => true]);
-        exit;
-    }
-
-    if ($action === 'list_users') {
-        $rows = $pdo->query("SELECT id, contact, nickname, last_ip, reg_ip, last_seen,
-            (SELECT 1 FROM bans b WHERE b.type='account' AND b.target=u.contact
-                     AND (b.until IS NULL OR b.until > NOW())) AS banned
-            FROM users u ORDER BY id DESC")->fetchAll();
-        echo json_encode(['ok' => true, 'users' => $rows]);
-        exit;
-    }
-
-    if ($action === 'list_bans') {
-        $rows = $pdo->query("SELECT id, type, target, reason, until, banned_at
-            FROM bans ORDER BY id DESC")->fetchAll();
-        echo json_encode(['ok' => true, 'bans' => $rows]);
-        exit;
-    }
-
-    if ($action === 'ban') {
-        $type   = $_POST['type'] ?? '';
-        $target = trim($_POST['target'] ?? '');
-        $hours  = (int)($_POST['hours'] ?? 0);
-        $reason = trim($_POST['reason'] ?? '');
-        if (!in_array($type, ['account', 'ip'], true)) { echo json_encode(['ok' => false, 'msg' => '类型错误']); exit; }
-        if ($target === '') { echo json_encode(['ok' => false, 'msg' => '目标不能为空']); exit; }
-        $until = $hours > 0 ? date('Y-m-d H:i:s', time() + $hours * 3600) : null;
-        $pdo->prepare("INSERT INTO bans (type, target, reason, until) VALUES (?, ?, ?, ?)
-            ON DUPLICATE KEY UPDATE reason=VALUES(reason), until=VALUES(until), banned_at=NOW()")
-            ->execute([$type, $target, $reason, $until]);
-        echo json_encode(['ok' => true, 'msg' => '已封禁']);
-        exit;
-    }
-
-    if ($action === 'unban') {
-        $id = (int)($_POST['id'] ?? 0);
-        $pdo->prepare("DELETE FROM bans WHERE id = ?")->execute([$id]);
-        echo json_encode(['ok' => true, 'msg' => '已解封']);
-        exit;
-    }
-
-    if ($action === 'list_words') {
-        $rows = $pdo->query("SELECT id, word FROM forbidden_words ORDER BY id DESC")->fetchAll();
-        echo json_encode(['ok' => true, 'words' => $rows]);
-        exit;
-    }
-
-    if ($action === 'add_word') {
-        $word = trim($_POST['word'] ?? '');
-        if ($word === '') { echo json_encode(['ok' => false, 'msg' => '词不能为空']); exit; }
-        $pdo->prepare("INSERT IGNORE INTO forbidden_words (word) VALUES (?)")->execute([$word]);
-        echo json_encode(['ok' => true, 'msg' => '已添加']);
-        exit;
-    }
-
-    if ($action === 'del_word') {
-        $id = (int)($_POST['id'] ?? 0);
-        $pdo->prepare("DELETE FROM forbidden_words WHERE id = ?")->execute([$id]);
-        echo json_encode(['ok' => true, 'msg' => '已删除']);
-        exit;
-    }
-
-    if ($action === 'list_msgs') {
-        $rows = $pdo->query("SELECT m.id, m.user_id, m.type, m.content, m.recalled, m.created_at, u.nickname
-            FROM messages m JOIN users u ON u.id = m.user_id
-            ORDER BY m.id DESC LIMIT 200")->fetchAll();
-        echo json_encode(['ok' => true, 'messages' => $rows]);
-        exit;
-    }
-
-    if ($action === 'del_msg') {
-        $id = (int)($_POST['id'] ?? 0);
-        // 软删除：标记为已删除，用户端会显示「管理员已删除一条消息」
-        $pdo->prepare("UPDATE messages SET deleted = 1 WHERE id = ?")->execute([$id]);
-        echo json_encode(['ok' => true, 'msg' => '已删除（用户端显示：管理员已删除一条消息）']);
-        exit;
-    }
-
-    if ($action === 'del_user') {
-        $id = (int)($_POST['id'] ?? 0);
-        if ($id <= 0) { echo json_encode(['ok' => false, 'msg' => '参数错误']); exit; }
-        // 删除账号（其消息随外键 ON DELETE CASCADE 一并清除）
-        $pdo->prepare("DELETE FROM users WHERE id = ?")->execute([$id]);
-        $pdo->prepare("DELETE FROM friends WHERE user_id = ? OR friend_id = ?")->execute([$id, $id]);
-        echo json_encode(['ok' => true, 'msg' => '已删除该账号及其消息']);
-        exit;
-    }
-
-    if ($action === 'close_site') {
-        set_site_closed(true);
-        echo json_encode(['ok' => true, 'msg' => '已闭关锁国：站点已关闭，仅后台可访问']);
-        exit;
-    }
-    if ($action === 'open_site') {
-        set_site_closed(false);
-        echo json_encode(['ok' => true, 'msg' => '已解除闭关锁国：站点恢复服务']);
-        exit;
-    }
-
-    if ($action === 'add_ann') {
-        $content = trim($_POST['content'] ?? '');
-        if ($content === '') { echo json_encode(['ok' => false, 'msg' => '公告内容不能为空']); exit; }
-        $pdo->prepare("INSERT INTO announcements (content) VALUES (?)")->execute([$content]);
-        echo json_encode(['ok' => true, 'msg' => '公告已发布']);
-        exit;
-    }
-
-    if ($action === 'init_db') {
-        try {
-            $log = [];
-            // 用户表
-            $pdo->exec("CREATE TABLE IF NOT EXISTS users (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                contact VARCHAR(120) NOT NULL,
-                password VARCHAR(255) NOT NULL,
-                nickname VARCHAR(60) NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE KEY uq_contact (contact)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-            $log[] = 'users 表已就绪';
-            // 消息表（私聊功能已移除，所有消息对全体可见）
-            $pdo->exec("CREATE TABLE IF NOT EXISTS messages (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                user_id INT NOT NULL,
-                type ENUM('text','image') NOT NULL DEFAULT 'text',
-                content TEXT NULL,
-                recalled TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否已撤回',
-                deleted TINYINT(1) NOT NULL DEFAULT 0 COMMENT '管理员是否已删除',
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                INDEX (created_at),
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-            $log[] = 'messages 表已就绪';
-            // messages 增补字段（幂等）
-            $colsM = array_column($pdo->query("SHOW COLUMNS FROM messages")->fetchAll(PDO::FETCH_ASSOC), 'Field');
-            if (!in_array('deleted', $colsM, true)) {
-                $pdo->exec("ALTER TABLE messages ADD COLUMN deleted TINYINT(1) NOT NULL DEFAULT 0 COMMENT '管理员是否删除'");
-                $log[] = 'messages 表已增加 deleted 字段';
-            }
-            if (!in_array('recalled', $colsM, true)) {
-                $pdo->exec("ALTER TABLE messages ADD COLUMN recalled TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否已撤回'");
-                $log[] = 'messages 表已增加 recalled 字段';
-            }
-            // users 增补字段（幂等）
-            $cols = array_column($pdo->query("SHOW COLUMNS FROM users")->fetchAll(PDO::FETCH_ASSOC), 'Field');
-            if (!in_array('last_ip', $cols, true)) {
-                $pdo->exec("ALTER TABLE users ADD COLUMN last_ip VARCHAR(45) NULL COMMENT '最近登录IP'");
-                $log[] = 'users 表已增加 last_ip 字段';
-            }
-            if (!in_array('last_seen', $cols, true)) {
-                $pdo->exec("ALTER TABLE users ADD COLUMN last_seen DATETIME NULL COMMENT '最近活跃时间'");
-                $log[] = 'users 表已增加 last_seen 字段';
-            }
-            if (!in_array('reg_ip', $cols, true)) {
-                $pdo->exec("ALTER TABLE users ADD COLUMN reg_ip VARCHAR(45) NULL COMMENT '注册IP（每IP限3账号）'");
-                $log[] = 'users 表已增加 reg_ip 字段';
-            }
-            // 封禁表
-            $pdo->exec("CREATE TABLE IF NOT EXISTS bans (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                type ENUM('account','ip') NOT NULL COMMENT '封禁类型',
-                target VARCHAR(120) NOT NULL COMMENT '账号(联系方式) 或 IP',
-                reason VARCHAR(255) NULL,
-                banned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                until DATETIME NULL COMMENT 'NULL=永久封禁',
-                UNIQUE KEY uq_type_target (type, target),
-                KEY (until)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-            $log[] = 'bans 表已就绪';
-            // 违禁词表
-            $pdo->exec("CREATE TABLE IF NOT EXISTS forbidden_words (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                word VARCHAR(120) NOT NULL,
-                UNIQUE KEY uq_word (word)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-            $log[] = 'forbidden_words 表已就绪';
-            // 公告表
-            $pdo->exec("CREATE TABLE IF NOT EXISTS announcements (
-                id INT AUTO_INCREMENT PRIMARY KEY,
-                content TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-            $log[] = 'announcements 表已就绪';
-            // 好友表
-            $pdo->exec("CREATE TABLE IF NOT EXISTS friends (
-                user_id INT NOT NULL,
-                friend_id INT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (user_id, friend_id),
-                KEY (friend_id),
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-                FOREIGN KEY (friend_id) REFERENCES users(id) ON DELETE CASCADE
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-            $log[] = 'friends 表已就绪';
-            echo json_encode(['ok' => true, 'log' => $log]);
-        } catch (Throwable $e) {
-            echo json_encode(['ok' => false, 'msg' => '初始化失败：' . $e->getMessage()]);
-        }
-        exit;
-    }
-
-    echo json_encode(['ok' => false, 'msg' => '未知操作']);
-    exit;
-}
-
-/* ===================== 渲染页面 ===================== */
-$isAdmin = !empty($_SESSION['admin']);
-?>
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>聊天室后台管理</title>
+<title>{{.SiteName}} 后台管理</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -318,7 +69,7 @@ $isAdmin = !empty($_SESSION['admin']);
 </head>
 <body>
 
-<?php if (!$isAdmin): ?>
+{{if not .IsAdmin}}
 <!-- 登录 -->
 <div id="loginWrap">
   <div class="card">
@@ -329,7 +80,7 @@ $isAdmin = !empty($_SESSION['admin']);
     <div class="msg" id="adminMsg"></div>
   </div>
 </div>
-<?php else: ?>
+{{else}}
 <!-- 后台主体 -->
 <div class="topbar">
   <h1>聊天室后台管理</h1>
@@ -433,10 +184,10 @@ $isAdmin = !empty($_SESSION['admin']);
     <button class="mini" style="width:100%;margin-top:8px" onclick="closeBan()">取消</button>
   </div>
 </div>
-<?php endif; ?>
+{{end}}
 
 <script>
-<?php if ($isAdmin): ?>
+{{if .IsAdmin}}
 const $ = s => document.querySelector(s);
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
@@ -466,7 +217,7 @@ function switchTab(el, name) {
 
 /* 站点开关 */
 async function refreshSiteStatus() {
-  const closed = <?php echo is_site_closed() ? 'true' : 'false'; ?>;
+  const closed = {{.SiteClosed}};
   document.getElementById('siteStatus').innerHTML = closed
     ? '<span class="bad">● 当前状态：站点已关闭（闭关锁国中）</span>'
     : '<span class="ok">● 当前状态：站点正常服务中</span>';
@@ -611,7 +362,7 @@ async function initDb() {
 
 /* 初始加载 */
 loadUsers();
-<?php else: ?>
+{{else}}
 async function login() {
   const pass = document.getElementById('adminPass').value;
   const fd = new FormData();
@@ -626,7 +377,7 @@ async function login() {
     document.getElementById('adminMsg').textContent = '网络错误，请重试';
   }
 }
-<?php endif; ?>
+{{end}}
 </script>
 
 <footer style="margin-top:32px;padding:14px 18px;text-align:center;font-size:12px;color:#5b648a;border-top:1px solid #2a3554">
