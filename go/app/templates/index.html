@@ -1,47 +1,9 @@
-<?php
-/**
- * 单入口聊天系统
- * 未登录 → 登录/注册页；已登录 → 聊天室。退出用 ?logout=1。
- * 全程只访问本文件，避免单独导航 chat.php 触发主机 403。
- */
-require_once __DIR__ . '/config.php';
-
-// 退出处理
-if (isset($_GET['logout'])) {
-    session_destroy();
-    header('Location: index.php');
-    exit;
-}
-
-$user = current_user();
-$loggedIn = $user !== null;
-
-// 地理围栏：仅中国大陆（不含港澳台），拦截代理（失败放行）
-$ip = get_client_ip();
-$geoBlock = geo_guard($ip);            // null=放行，string=拒绝原因
-$siteClosed = is_site_closed();        // 闭关锁国
-
-// 被地理围栏拦截 → 直接显示拦截页，不渲染聊天/登录
-if ($geoBlock !== null) {
-    header('Content-Type: text/html; charset=utf-8');
-    ?>
-    <!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0"><title>访问受限</title>
-    <style>body{margin:0;background:#0f1729;color:#e6e9f0;font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
-      display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center}
-      .box{max-width:90vw;padding:30px}</style></head>
-    <body><div class="box"><h2 style="color:#f87171">🚫 访问受限</h2>
-    <p style="color:#aeb6cf"><?php echo htmlspecialchars($geoBlock); ?></p></div></body></html>
-    <?php
-    exit;
-}
-?>
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>简易聊天室</title>
+<title>{{.SiteName}}</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -161,7 +123,7 @@ if ($geoBlock !== null) {
 <body>
 
 <!-- ============ 登录 / 注册 ============ -->
-<div id="authWrap" <?php echo $loggedIn ? 'hidden' : ''; ?>>
+<div id="authWrap" {{if not .LoggedIn}}hidden{{end}}>
   <div class="card">
     <h1>简易聊天室</h1>
     <div class="sub">一个简单的网页聊天系统</div>
@@ -189,20 +151,20 @@ if ($geoBlock !== null) {
 </div>
 
 <!-- ============ 聊天室 ============ -->
-<div id="chatWrap" <?php echo $loggedIn ? '' : 'hidden'; ?>>
+<div id="chatWrap" {{if .LoggedIn}}{{else}}hidden{{end}}>
   <header>
     <div class="who">
-      <?php if ($loggedIn): ?>
-        <span class="nick"><?php echo htmlspecialchars($user['nickname']); ?></span>
-        <span class="contact"><?php echo htmlspecialchars($user['contact']); ?></span>
+      {{if .LoggedIn}}
+        <span class="nick">{{.MyNick}}</span>
+        <span class="contact">{{.MyContact}}</span>
         <button id="moreBtn" class="more-btn" onclick="openMore()">更多 ▾</button>
-      <?php endif; ?>
+      {{end}}
     </div>
     <a href="?logout=1">退出</a>
   </header>
-  <?php if ($loggedIn && $siteClosed): ?>
+  {{if and .LoggedIn .SiteClosed}}
   <div class="closed-bar">🔒 站点已关闭（闭关锁国中），暂不可收发消息，仅后台可管理。</div>
-  <?php endif; ?>
+  {{end}}
   <div id="annBar" class="ann-bar" hidden></div>
   <div id="messages"></div>
   <div id="modal" class="modal" hidden>
@@ -309,10 +271,10 @@ async function api(path, fd, method = 'POST') {
 }
 
 /* ---------- 聊天室（仅登录后运行） ---------- */
-<?php if ($loggedIn): ?>
-const me = <?php echo (int)$user['id']; ?>;
-const myNick = <?php echo json_encode($user['nickname'] ?? ''); ?>;
-const siteClosed = <?php echo $siteClosed ? 'true' : 'false'; ?>;
+{{if .LoggedIn}}
+const me = {{.MeID}};
+const myNick = {{.NickJS}};
+const siteClosed = {{.SiteClosed}};
 let lastId = 0;       // 已加载的最大消息 id（实时轮询用 since=）
 let firstId = 0;      // 已加载的最小消息 id（“加载更多”用 before=）
 let pendingImage = null;
@@ -664,7 +626,7 @@ function mentionUser(nick) {
   document.getElementById('charCount').textContent = ta.value.length + '/400';
   closeModal();
 }
-<?php endif; ?>
+{{end}}
 </script>
 </body>
 </html>
